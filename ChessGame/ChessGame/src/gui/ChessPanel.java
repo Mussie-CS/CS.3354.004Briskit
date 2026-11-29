@@ -3,18 +3,16 @@ package gui;
 
 import javax.swing.*;
 import java.awt.*;
-import java.util.ArrayList;
-import java.util.List;
 
 import board.position;
+import board.board;
 import pieces.*;
 
-/**
- * Displays and manages the Phase 2 chessboard.
- */
 public class ChessPanel extends JPanel {
 
-    private piece[][] grid = new piece[8][8];
+    // Connect the GUI to the chess engine
+    private final board engine = new board();
+
     private JButton[][] squares = new JButton[8][8];
 
     private position selected = null;
@@ -29,13 +27,7 @@ public class ChessPanel extends JPanel {
 
     private boolean gameOver = false;
 
-    // Stores previous game states for undo
-    private List<piece[][]> previousBoards = new ArrayList<>();
-    private List<color> previousTurns = new ArrayList<>();
-
-    /**
-     * Creates the chessboard and its buttons.
-     */
+    // Create the graphical chessboard
     public ChessPanel(GameHistory history) {
 
         this.history = history;
@@ -50,14 +42,20 @@ public class ChessPanel extends JPanel {
 
                 JButton square = new JButton();
 
-                square.setFont(new Font("Serif", Font.PLAIN, 40));
+                square.setFont(
+                    new Font("Serif", Font.PLAIN, 40)
+                );
+
                 square.setFocusPainted(false);
                 square.setOpaque(true);
                 square.setBorderPainted(false);
 
-                square.addActionListener(e -> handleClick(row, col));
+                square.addActionListener(
+                    e -> handleClick(row, col)
+                );
 
                 squares[r][c] = square;
+
                 add(square);
             }
         }
@@ -65,58 +63,23 @@ public class ChessPanel extends JPanel {
         newGame();
     }
 
-    /**
-     * Resets the chessboard to its starting positions.
-     */
+    // Reset the game
     public void newGame() {
 
-        grid = new piece[8][8];
+        engine.setupBoard();
 
-        previousBoards.clear();
-        previousTurns.clear();
+        history.clearHistory();
 
         currentTurn = color.WHITE;
+
         selected = null;
+
         gameOver = false;
-
-        // Black back rank
-        placeBackRank(0, color.BLACK);
-
-        // White back rank
-        placeBackRank(7, color.WHITE);
-
-        // Pawns
-        for (int c = 0; c < 8; c++) {
-            grid[1][c] = new pawn(
-                color.BLACK, new position(1, c)
-            );
-
-            grid[6][c] = new pawn(
-                color.WHITE, new position(6, c)
-            );
-        }
 
         updateBoard();
     }
 
-    /**
-     * Places the major pieces on a back rank.
-     */
-    private void placeBackRank(int row, color side) {
-
-        grid[row][0] = new rook(side, new position(row, 0));
-        grid[row][1] = new knight(side, new position(row, 1));
-        grid[row][2] = new bishop(side, new position(row, 2));
-        grid[row][3] = new queen(side, new position(row, 3));
-        grid[row][4] = new king(side, new position(row, 4));
-        grid[row][5] = new bishop(side, new position(row, 5));
-        grid[row][6] = new knight(side, new position(row, 6));
-        grid[row][7] = new rook(side, new position(row, 7));
-    }
-
-    /**
-     * Handles selecting and moving chess pieces.
-     */
+    // Handle mouse clicks
     private void handleClick(int row, int col) {
 
         if (gameOver) {
@@ -124,196 +87,187 @@ public class ChessPanel extends JPanel {
         }
 
         position clicked = new position(row, col);
-        piece clickedPiece = grid[row][col];
 
-        // First click selects a piece
+        piece clickedPiece = engine.getPiece(clicked);
+
+        // Select a piece
         if (selected == null) {
 
             if (clickedPiece != null &&
                 clickedPiece.getColor() == currentTurn) {
 
                 selected = clicked;
+
                 updateBoard();
             }
 
             return;
         }
 
-        // Clicking the selected square cancels selection
+        // Deselect the current piece
         if (selected.getRow() == row &&
             selected.getColumn() == col) {
 
             selected = null;
+
             updateBoard();
+
             return;
         }
 
-        // Clicking another friendly piece selects it
+        // Select another friendly piece
         if (clickedPiece != null &&
             clickedPiece.getColor() == currentTurn) {
 
             selected = clicked;
+
             updateBoard();
+
             return;
         }
 
+        // Attempt to move the selected piece
         movePiece(selected, clicked);
+
         selected = null;
 
         updateBoard();
     }
 
-    /**
-     * Moves a piece without standard chess movement validation.
-     * Captures opposing pieces and checks for king capture.
-     */
+    // Connect GUI movement to the chess engine
     private void movePiece(position from, position to) {
 
-        piece movingPiece =
-            grid[from.getRow()][from.getColumn()];
+        piece moving = engine.getPiece(from);
 
-        piece capturedPiece =
-            grid[to.getRow()][to.getColumn()];
+        piece captured = engine.getPiece(to);
 
-        if (movingPiece == null) {
+        // Check the player's turn and validate the move
+        if (moving == null ||
+            moving.getColor() != currentTurn ||
+            !engine.movePiece(from, to)) {
+
             return;
         }
 
-        // Save state before moving
-        saveState();
-
-        String pieceName =
-            movingPiece.getClass().getSimpleName();
-
-        String fromSquare = squareName(from);
-        String toSquare = squareName(to);
-
-        // Move piece
-        grid[from.getRow()][from.getColumn()] = null;
-        grid[to.getRow()][to.getColumn()] = movingPiece;
-
-        movingPiece.setPosition(to);
-
-        // Record move
+        // Record successful moves
         history.addMove(
-            currentTurn + " " + pieceName +
-            ": " + fromSquare + " -> " + toSquare
+            currentTurn + " " +
+            moving.getClass().getSimpleName() +
+            ": " + squareName(from) +
+            " -> " + squareName(to)
         );
 
-        // Record capture
-        if (capturedPiece != null) {
+        // Record captured pieces
+        if (captured != null) {
 
             history.addCapture(
                 currentTurn + " captured " +
-                capturedPiece.getClass().getSimpleName()
+                captured.getClass().getSimpleName()
             );
         }
 
-        // King capture ends the game
-        if (capturedPiece instanceof king) {
+        // Switch players
+        currentTurn = currentTurn.opposite();
+
+        String message = null;
+
+        // Check for checkmate
+        if (engine.isCheckmate(currentTurn)) {
 
             gameOver = true;
 
-            updateBoard();
+            message = "Checkmate! " +
+                      currentTurn.opposite() + " wins!";
 
-            JOptionPane.showMessageDialog(
-                this,
-                currentTurn + " wins by capturing the King!",
-                "Game Over",
-                JOptionPane.INFORMATION_MESSAGE
-            );
+        } else if (engine.isStalemate(currentTurn)) {
 
-            // Board stays visible but no further moves allowed
-            return;
-        }
+            gameOver = true;
 
-        // Switch turns
-        currentTurn = currentTurn.opposite();
-    }
-
-    /**
-     * Saves the current board state for undo.
-     */
-    private void saveState() {
-
-        piece[][] copy = new piece[8][8];
-
-        for (int r = 0; r < 8; r++) {
-            for (int c = 0; c < 8; c++) {
-                copy[r][c] = grid[r][c];
-            }
-        }
-
-        previousBoards.add(copy);
-        previousTurns.add(currentTurn);
-    }
-
-    /**
-     * Undoes the most recent move.
-     */
-    public void undoMove() {
-
-        if (previousBoards.isEmpty()) {
-            return;
-        }
-
-        int last = previousBoards.size() - 1;
-
-        grid = previousBoards.remove(last);
-        currentTurn = previousTurns.remove(last);
-
-        // Restore each piece's stored position
-        for (int r = 0; r < 8; r++) {
-            for (int c = 0; c < 8; c++) {
-
-                if (grid[r][c] != null) {
-                    grid[r][c].setPosition(new position(r, c));
-                }
-            }
+            message = "Stalemate. Draw.";
         }
 
         selected = null;
+
+        updateBoard();
+
+        if (message != null) {
+
+            JOptionPane.showMessageDialog(this, message);
+        }
+    }
+
+    // Undo the last move
+    public void undoMove() {
+
+        if (!engine.undoMove()) {
+            return;
+        }
+
+        currentTurn = currentTurn.opposite();
+
+        selected = null;
+
         gameOver = false;
 
         history.undoLastMove();
+
         updateBoard();
     }
 
-    /**
-     * Converts a position into chess notation.
-     */
+    // Convert board coordinates into chess notation
     private String squareName(position p) {
 
         char file = (char) ('A' + p.getColumn());
+
         int rank = 8 - p.getRow();
 
         return "" + file + rank;
     }
 
-    /**
-     * Updates the appearance of all squares.
-     */
+    // Update the graphical chessboard
     private void updateBoard() {
 
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
 
                 JButton square = squares[r][c];
-                piece p = grid[r][c];
+
+                piece p = engine.getPiece(
+                    new position(r, c)
+                );
 
                 square.setText(getSymbol(p));
 
+                // Set normal square colors
                 if ((r + c) % 2 == 0) {
+
                     square.setBackground(lightColor);
+
                 } else {
+
                     square.setBackground(darkColor);
                 }
 
+                // Highlight the selected piece
                 if (selected != null &&
                     selected.getRow() == r &&
                     selected.getColumn() == c) {
 
                     square.setBackground(Color.YELLOW);
+                }
+
+                // Highlight legal destinations
+                position dest = new position(r, c);
+
+                piece chosen = engine.getPiece(selected);
+
+                if (chosen != null &&
+                    chosen.possibleMoves(engine).contains(dest) &&
+                    engine.isMoveSafe(selected, dest)) {
+
+                    square.setBackground(
+                        new Color(130, 210, 130)
+                    );
                 }
 
                 square.setPreferredSize(
@@ -322,24 +276,27 @@ public class ChessPanel extends JPanel {
             }
         }
 
+        setToolTipText(
+            currentTurn + " to move" +
+            (engine.isCheck(currentTurn) ? " - Check" : "")
+        );
+
         revalidate();
+
         repaint();
     }
 
-    /**
-     * Changes the board colors.
-     */
+    // Change the chessboard colors
     public void setBoardColors(Color light, Color dark) {
 
         lightColor = light;
+
         darkColor = dark;
 
         updateBoard();
     }
 
-    /**
-     * Changes the size of the chessboard squares.
-     */
+    // Change the chessboard size
     public void setSquareSize(int size) {
 
         squareSize = size;
@@ -368,35 +325,33 @@ public class ChessPanel extends JPanel {
         repaint();
     }
 
-    /**
-     * Returns the Unicode chess symbol for a piece.
-     */
+    // Return the correct chess symbol
     private String getSymbol(piece p) {
 
-    if (p == null) {
+        if (p == null) {
+            return "";
+        }
+
+        boolean white = p.getColor() == color.WHITE;
+
+        if (p instanceof king)
+            return white ? "♔" : "♚";
+
+        if (p instanceof queen)
+            return white ? "♕" : "♛";
+
+        if (p instanceof rook)
+            return white ? "♖" : "♜";
+
+        if (p instanceof bishop)
+            return white ? "♗" : "♝";
+
+        if (p instanceof knight)
+            return white ? "♘" : "♞";
+
+        if (p instanceof pawn)
+            return white ? "♙" : "♟";
+
         return "";
     }
-
-    boolean white = p.getColor() == color.WHITE;
-
-    if (p instanceof king)
-        return white ? "♔" : "♚";
-
-    if (p instanceof queen)
-        return white ? "♕" : "♛";
-
-    if (p instanceof rook)
-        return white ? "♖" : "♜";
-
-    if (p instanceof bishop)
-        return white ? "♗" : "♝";
-
-    if (p instanceof knight)
-        return white ? "♘" : "♞";
-
-    if (p instanceof pawn)
-        return white ? "♙" : "♟";
-
-    return "";
-}
 }
