@@ -4,16 +4,38 @@ package gui;
 import javax.swing.*;
 import java.awt.*;
 
-import board.position;
 import board.board;
+import board.position;
 import pieces.*;
+
+import ai.ChessAI;
+import ai.ChessAI.Difficulty;
 
 public class ChessPanel extends JPanel {
 
-    // Connect the GUI to the chess engine
+    // Backend chess engine
     private final board engine = new board();
 
-    private JButton[][] squares = new JButton[8][8];
+    // Computer opponent
+    private final ChessAI computer = new ChessAI();
+
+    private boolean aiEnabled = false;
+    private boolean aiThinking = false;
+
+    private Difficulty difficulty = Difficulty.EASY;
+
+    private Timer aiTimer;
+
+    // GUI components
+    private final JButton[][] squares = new JButton[8][8];
+
+    private final JLabel statusLabel =
+        new JLabel("WHITE to move", SwingConstants.CENTER);
+
+    private final JPanel boardPanel =
+        new JPanel(new GridLayout(8, 8));
+
+    private final GameHistory history;
 
     private position selected = null;
     private color currentTurn = color.WHITE;
@@ -23,17 +45,29 @@ public class ChessPanel extends JPanel {
 
     private int squareSize = 65;
 
-    private GameHistory history;
-
     private boolean gameOver = false;
 
-    // Create the graphical chessboard
+    private String resultMessage = "";
+
+    // Constructor
     public ChessPanel(GameHistory history) {
 
         this.history = history;
 
-        setLayout(new GridLayout(8, 8));
+        setLayout(new BorderLayout());
 
+        statusLabel.setFont(
+            new Font("Arial", Font.BOLD, 20)
+        );
+
+        statusLabel.setBorder(
+            BorderFactory.createEmptyBorder(10, 5, 10, 5)
+        );
+
+        add(statusLabel, BorderLayout.NORTH);
+        add(boardPanel, BorderLayout.CENTER);
+
+        // Create all 64 chess squares
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
 
@@ -46,9 +80,15 @@ public class ChessPanel extends JPanel {
                     new Font("Serif", Font.PLAIN, 40)
                 );
 
+                square.setForeground(Color.BLACK);
                 square.setFocusPainted(false);
                 square.setOpaque(true);
+                square.setContentAreaFilled(true);
                 square.setBorderPainted(false);
+
+                square.setMargin(
+                    new Insets(0, 0, 0, 0)
+                );
 
                 square.addActionListener(
                     e -> handleClick(row, col)
@@ -56,15 +96,33 @@ public class ChessPanel extends JPanel {
 
                 squares[r][c] = square;
 
-                add(square);
+                boardPanel.add(square);
             }
         }
+
+        // Give the computer a short delay before moving
+        aiTimer = new Timer(400, e -> makeAIMove());
+        aiTimer.setRepeats(false);
 
         newGame();
     }
 
-    // Reset the game
+    // Select player versus player or player versus AI
+    public void setGameMode(boolean enabled,
+                            Difficulty level) {
+
+        aiEnabled = enabled;
+        difficulty = level;
+
+        newGame();
+    }
+
+    // Restart the game
     public void newGame() {
+
+        aiTimer.stop();
+
+        aiThinking = false;
 
         engine.setupBoard();
 
@@ -76,13 +134,20 @@ public class ChessPanel extends JPanel {
 
         gameOver = false;
 
+        resultMessage = "";
+
         updateBoard();
     }
 
-    // Handle mouse clicks
+    // Handle player mouse input
     private void handleClick(int row, int col) {
 
-        if (gameOver) {
+        if (gameOver || aiThinking) {
+            return;
+        }
+
+        // Human cannot control Black in AI mode
+        if (aiEnabled && currentTurn == color.BLACK) {
             return;
         }
 
@@ -104,7 +169,7 @@ public class ChessPanel extends JPanel {
             return;
         }
 
-        // Deselect the current piece
+        // Deselect the selected piece
         if (selected.getRow() == row &&
             selected.getColumn() == col) {
 
@@ -126,95 +191,233 @@ public class ChessPanel extends JPanel {
             return;
         }
 
-        // Attempt to move the selected piece
-        movePiece(selected, clicked);
+        // Attempt the player's move
+        boolean moved = movePiece(selected, clicked);
 
         selected = null;
 
         updateBoard();
+
+        // Start the computer's turn
+        if (moved && aiEnabled &&
+            currentTurn == color.BLACK && !gameOver) {
+
+            scheduleAIMove();
+        }
     }
 
-    // Connect GUI movement to the chess engine
-    private void movePiece(position from, position to) {
+    // Validate and execute a move using the backend
+    private boolean movePiece(position from, position to) {
+
+        if (gameOver) {
+            return false;
+        }
 
         piece moving = engine.getPiece(from);
 
         piece captured = engine.getPiece(to);
 
-        // Check the player's turn and validate the move
         if (moving == null ||
-            moving.getColor() != currentTurn ||
-            !engine.movePiece(from, to)) {
+            moving.getColor() != currentTurn) {
 
-            return;
+            return false;
         }
 
-        // Record successful moves
+        // Backend validates movement and king safety
+        if (!engine.movePiece(from, to)) {
+            return false;
+        }
+
+        String player = currentTurn.toString();
+
+        if (aiEnabled && currentTurn == color.BLACK) {
+            player = "Computer";
+        }
+
+        // Record the move
         history.addMove(
-            currentTurn + " " +
+            player + " " +
             moving.getClass().getSimpleName() +
             ": " + squareName(from) +
             " -> " + squareName(to)
         );
 
-        // Record captured pieces
+        // Record captures
         if (captured != null) {
 
             history.addCapture(
-                currentTurn + " captured " +
+                player + " captured " +
                 captured.getClass().getSimpleName()
             );
         }
 
-        // Switch players
+        // Alternate turns
         currentTurn = currentTurn.opposite();
 
-        String message = null;
+        selected = null;
 
-        // Check for checkmate
+        checkGameStatus();
+
+        updateBoard();
+
+        return true;
+    }
+
+    // Schedule the computer's move
+    private void scheduleAIMove() {
+
+        if (!aiEnabled || gameOver ||
+            currentTurn != color.BLACK) {
+
+            return;
+        }
+
+        aiThinking = true;
+
+        updateBoard();
+
+        aiTimer.restart();
+    }
+
+    // Execute the computer's move
+    private void makeAIMove() {
+
+        if (!aiEnabled || gameOver ||
+            currentTurn != color.BLACK) {
+
+            aiThinking = false;
+
+            updateBoard();
+
+            return;
+        }
+
+        ChessAI.Move move = computer.chooseMove(
+            engine,
+            color.BLACK,
+            difficulty
+        );
+
+        aiThinking = false;
+
+        if (move == null) {
+
+            checkGameStatus();
+
+            if (!gameOver) {
+                gameOver = true;
+                resultMessage = "Computer could not find a move.";
+            }
+
+            updateBoard();
+
+            return;
+        }
+
+        // AI uses the same movement rules as the human
+        if (!movePiece(move.from, move.to)) {
+
+            gameOver = true;
+
+            resultMessage = "Computer move failed.";
+
+            JOptionPane.showMessageDialog(
+                this,
+                resultMessage
+            );
+        }
+
+        updateBoard();
+    }
+
+    // Detect checkmate and stalemate
+    private void checkGameStatus() {
+
         if (engine.isCheckmate(currentTurn)) {
 
             gameOver = true;
 
-            message = "Checkmate! " +
-                      currentTurn.opposite() + " wins!";
+            color winner = currentTurn.opposite();
+
+            if (aiEnabled && winner == color.BLACK) {
+
+                resultMessage = "Checkmate! Computer wins!";
+
+            } else if (aiEnabled && winner == color.WHITE) {
+
+                resultMessage = "Checkmate! You win!";
+
+            } else {
+
+                resultMessage =
+                    "Checkmate! " + winner + " wins!";
+            }
 
         } else if (engine.isStalemate(currentTurn)) {
 
             gameOver = true;
 
-            message = "Stalemate. Draw.";
+            resultMessage = "Stalemate! Game is a draw.";
         }
 
-        selected = null;
+        if (gameOver) {
 
-        updateBoard();
+            aiTimer.stop();
 
-        if (message != null) {
+            aiThinking = false;
 
-            JOptionPane.showMessageDialog(this, message);
+            updateBoard();
+
+            JOptionPane.showMessageDialog(
+                this,
+                resultMessage,
+                "Game Over",
+                JOptionPane.INFORMATION_MESSAGE
+            );
         }
     }
 
-    // Undo the last move
-    public void undoMove() {
+    // Undo one backend move
+    private boolean undoSingleMove() {
 
         if (!engine.undoMove()) {
-            return;
+            return false;
         }
 
         currentTurn = currentTurn.opposite();
+
+        history.undoLastMove();
+
+        return true;
+    }
+
+    // Undo moves
+    public void undoMove() {
+
+        aiTimer.stop();
+
+        aiThinking = false;
+
+        if (!undoSingleMove()) {
+            updateBoard();
+            return;
+        }
+
+        // In AI mode, undo until it is the human's turn
+        if (aiEnabled && currentTurn == color.BLACK) {
+            undoSingleMove();
+        }
 
         selected = null;
 
         gameOver = false;
 
-        history.undoLastMove();
+        resultMessage = "";
 
         updateBoard();
     }
 
-    // Convert board coordinates into chess notation
+    // Convert coordinates to chess notation
     private String squareName(position p) {
 
         char file = (char) ('A' + p.getColumn());
@@ -224,21 +427,23 @@ public class ChessPanel extends JPanel {
         return "" + file + rank;
     }
 
-    // Update the graphical chessboard
+    // Update all chess squares
     private void updateBoard() {
+
+        piece chosen = engine.getPiece(selected);
 
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
 
                 JButton square = squares[r][c];
 
-                piece p = engine.getPiece(
-                    new position(r, c)
-                );
+                position dest = new position(r, c);
+
+                piece p = engine.getPiece(dest);
 
                 square.setText(getSymbol(p));
 
-                // Set normal square colors
+                // Normal board colors
                 if ((r + c) % 2 == 0) {
 
                     square.setBackground(lightColor);
@@ -248,7 +453,7 @@ public class ChessPanel extends JPanel {
                     square.setBackground(darkColor);
                 }
 
-                // Highlight the selected piece
+                // Highlight selected square
                 if (selected != null &&
                     selected.getRow() == r &&
                     selected.getColumn() == c) {
@@ -256,11 +461,7 @@ public class ChessPanel extends JPanel {
                     square.setBackground(Color.YELLOW);
                 }
 
-                // Highlight legal destinations
-                position dest = new position(r, c);
-
-                piece chosen = engine.getPiece(selected);
-
+                // Highlight legal moves
                 if (chosen != null &&
                     chosen.possibleMoves(engine).contains(dest) &&
                     engine.isMoveSafe(selected, dest)) {
@@ -270,33 +471,87 @@ public class ChessPanel extends JPanel {
                     );
                 }
 
+                // Highlight a king in check
+                if (p instanceof king &&
+                    p.getColor() == currentTurn &&
+                    engine.isCheck(currentTurn)) {
+
+                    square.setBackground(
+                        new Color(230, 90, 90)
+                    );
+                }
+
                 square.setPreferredSize(
                     new Dimension(squareSize, squareSize)
                 );
             }
         }
 
-        setToolTipText(
-            currentTurn + " to move" +
-            (engine.isCheck(currentTurn) ? " - Check" : "")
-        );
+        updateStatus();
 
         revalidate();
 
         repaint();
     }
 
-    // Change the chessboard colors
+    // Update the visible game status
+    private void updateStatus() {
+
+        if (gameOver) {
+
+            statusLabel.setText(resultMessage);
+
+            statusLabel.setForeground(
+                new Color(180, 30, 30)
+            );
+
+            return;
+        }
+
+        if (aiThinking) {
+
+            statusLabel.setText(
+                "Computer is thinking... (" + difficulty + ")"
+            );
+
+            statusLabel.setForeground(
+                new Color(40, 100, 180)
+            );
+
+            return;
+        }
+
+        String status = currentTurn + " to move";
+
+        if (aiEnabled && currentTurn == color.WHITE) {
+
+            status = "Your turn (White)";
+        }
+
+        if (engine.isCheck(currentTurn)) {
+
+            status += " - CHECK!";
+
+            statusLabel.setForeground(Color.RED);
+
+        } else {
+
+            statusLabel.setForeground(Color.BLACK);
+        }
+
+        statusLabel.setText(status);
+    }
+
+    // Change board colors
     public void setBoardColors(Color light, Color dark) {
 
         lightColor = light;
-
         darkColor = dark;
 
         updateBoard();
     }
 
-    // Change the chessboard size
+    // Change board size
     public void setSquareSize(int size) {
 
         squareSize = size;
@@ -316,7 +571,8 @@ public class ChessPanel extends JPanel {
 
         revalidate();
 
-        Window window = SwingUtilities.getWindowAncestor(this);
+        Window window =
+            SwingUtilities.getWindowAncestor(this);
 
         if (window != null) {
             window.pack();
@@ -325,7 +581,7 @@ public class ChessPanel extends JPanel {
         repaint();
     }
 
-    // Return the correct chess symbol
+    // Display chess symbols
     private String getSymbol(piece p) {
 
         if (p == null) {
